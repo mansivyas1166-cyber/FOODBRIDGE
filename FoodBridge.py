@@ -1092,13 +1092,19 @@ class FoodBridge:
     def distribution_page(self):
         self.page(
             "Manage Distributions",
-            "Assign volunteers and monitor food deliveries"
+            "Select a distribution record, then assign an active volunteer."
         )
+
+        # Keep the assignment controls ABOVE the table so they remain
+        # visible even when the distribution list contains many records.
+        controls = tk.Frame(self.content, bg=BG)
+        controls.pack(fill="x", pady=(0, 10))
 
         rows = self.db.query("""
             SELECT x.id AS distribution_id,m.id AS match_id,
-            d.food_name,m.quantity,r.unit,v.name AS volunteer,
-            x.status,x.remarks
+                   d.food_name,m.quantity,r.unit,
+                   COALESCE(v.name, 'Not Assigned') AS volunteer,
+                   x.status,x.remarks
             FROM distributions x
             JOIN donation_matches m ON m.id=x.match_id
             JOIN donations d ON d.id=m.donation_id
@@ -1107,75 +1113,116 @@ class FoodBridge:
             ORDER BY x.id DESC
         """)
 
-        tree = self.table(
-            ("distribution_id", "match_id", "food_name", "quantity",
-             "unit", "volunteer", "status", "remarks"),
-            rows
-        )
-
-        controls = tk.Frame(self.content, bg=BG)
-        controls.pack(fill="x", pady=10)
-
         def assign():
             selected = tree.selection()
             if not selected:
                 messagebox.showwarning(
-                    "Select", "Select a distribution first."
+                    "Select Distribution",
+                    "Please select a distribution row from the table first."
                 )
                 return
 
-            dist_id = tree.item(selected[0], "values")[0]
+            selected_values = tree.item(selected[0], "values")
+            dist_id = selected_values[0]
+            current_status = selected_values[6]
+
+            if current_status == "Delivered":
+                messagebox.showinfo(
+                    "Already Delivered",
+                    "A volunteer cannot be reassigned after delivery is completed."
+                )
+                return
 
             volunteers = self.db.query("""
-                SELECT id,name FROM users
+                SELECT id, name FROM users
                 WHERE role='Volunteer' AND status='Active'
                 ORDER BY name
             """)
 
             if not volunteers:
                 messagebox.showinfo(
-                    "No Volunteers", "No active volunteers are available."
+                    "No Active Volunteers",
+                    "There are no active volunteer accounts. "
+                    "Ask a volunteer to register, then try again."
                 )
                 return
 
             win = tk.Toplevel(self.root)
             win.title("Assign Volunteer")
-            win.geometry("380x190")
+            win.geometry("410x220")
+            win.resizable(False, False)
             win.configure(bg=WHITE)
             win.transient(self.root)
             win.grab_set()
 
             mapping = {
-                f"{v['name']} (ID {v['id']})": v["id"]
-                for v in volunteers
+                f"{volunteer['name']} (ID {volunteer['id']})": volunteer["id"]
+                for volunteer in volunteers
             }
 
             tk.Label(
-                win, text="Select Volunteer", bg=WHITE,
-                fg=NAVY, font=("Arial", 12, "bold")
-            ).pack(pady=(22, 10))
+                win,
+                text=f"Assign volunteer to Distribution #{dist_id}",
+                bg=WHITE, fg=NAVY, font=("Arial", 11, "bold")
+            ).pack(pady=(22, 12))
 
             combo = ttk.Combobox(
-                win, values=list(mapping), state="readonly"
+                win, values=list(mapping.keys()), state="readonly"
             )
-            combo.pack(fill="x", padx=25, ipady=5)
+            combo.pack(fill="x", padx=28, ipady=5)
 
             def confirm():
-                if not combo.get():
+                selected_volunteer = combo.get()
+                if not selected_volunteer:
+                    messagebox.showwarning(
+                        "Select Volunteer",
+                        "Please choose a volunteer before assigning."
+                    )
                     return
+
                 self.db.execute("""
                     UPDATE distributions
-                    SET volunteer_id=?,status='Assigned'
+                    SET volunteer_id=?, assigned_by=?, status='Assigned'
                     WHERE id=?
-                """, (mapping[combo.get()], dist_id))
+                """, (
+                    mapping[selected_volunteer],
+                    self.user["id"],
+                    dist_id
+                ))
                 win.destroy()
+                messagebox.showinfo(
+                    "Assignment Successful",
+                    "Volunteer has been assigned successfully."
+                )
                 self.distribution_page()
 
-            self.button(win, "ASSIGN VOLUNTEER", confirm, GREEN).pack(pady=18)
+            self.button(
+                win, "CONFIRM ASSIGNMENT", confirm, GREEN
+            ).pack(fill="x", padx=28, pady=18)
 
         self.button(
-            controls, "ASSIGN VOLUNTEER", assign, GREEN
-        ).pack(side="right")
+            controls, "ASSIGN VOLUNTEER TO SELECTED ROW", assign, GREEN
+        ).pack(side="left")
+
+        self.button(
+            controls, "REFRESH", self.distribution_page, NAVY
+        ).pack(side="left", padx=8)
+
+        if not rows:
+            tk.Label(
+                self.content,
+                text="No distribution records are available yet. "
+                     "Match an NGO food request first.",
+                bg=BG, fg=TEXT, font=("Arial", 11)
+            ).pack(anchor="w", pady=20)
+            return
+
+        tree = self.table(
+            ("distribution_id", "match_id", "food_name", "quantity",
+             "unit", "volunteer", "status", "remarks"),
+            rows
+        )
+        tree.configure(height=10)
 
     # ---------------- VOLUNTEER ----------------
     def volunteer_page(self):
